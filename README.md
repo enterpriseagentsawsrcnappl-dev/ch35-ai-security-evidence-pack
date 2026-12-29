@@ -4,7 +4,101 @@ A small agent that gathers read-only evidence for a list of AI security controls
 evidence to its control, writes a summary that calls out every gap, and stores the pack with a SHA-256
 hash so an auditor can check it later. The domain is regulated enterprise compliance. All data is synthetic.
 
-PRD: [PRD-CH35-AI-SECURITY-EVIDENCE-PACK](../../../PRDs/PRD-CH35-AI-SECURITY-EVIDENCE-PACK.md)
+## Architecture and flow diagrams
+
+### Architecture
+
+Full description: [docs/architecture.md](docs/architecture.md)
+
+```mermaid
+flowchart LR
+    RL["Caller with X-Role header"] --> API["FastAPI app (app/main.py)"]
+    MC["MCP client with role argument"] --> MCP["FastMCP server (app/mcp_server.py)"]
+    API --> AZ["authorize(role, action), deny by default (app/tools.py)"]
+    MCP --> AZ
+    API --> EA["EvidenceAgent (app/agent.py)"]
+    MCP --> EA
+    EA --> TL["Tools (app/tools.py): list_controls, collect_evidence, map_evidence, store_pack, verify_pack"]
+    EA --> SM["SummaryModel (app/llm.py): OfflineSummaryModel or BedrockSummaryModel"]
+    EA --> ES["StubEvidenceSource, default synthetic source (app/seed.py)"]
+    EA -.-> AWS["AwsEvidenceSource (app/aws.py): Config and CloudTrail reads, not run by tests"]
+    TL --> ST[("Store: PostgreSQL records, MemoryStore in tests")]
+```
+
+### Request flow
+
+Full description: [docs/request-flow.md](docs/request-flow.md)
+
+```mermaid
+sequenceDiagram
+    participant U as Compliance analyst
+    participant API as FastAPI (app/main.py)
+    participant AZ as authorize (app/tools.py)
+    participant EA as EvidenceAgent (app/agent.py)
+    participant SRC as EvidenceSource (app/seed.py or app/aws.py)
+    participant SM as SummaryModel (app/llm.py)
+    participant ST as Store (app/store.py)
+    U->>API: POST /v1/packs with X-Role
+    API->>AZ: require generate
+    alt role not allowed
+        AZ-->>API: denied
+        API-->>U: 403 forbidden
+    else role allowed
+        API->>EA: generate(requested_by)
+        EA->>ST: list control catalogue
+        EA->>SRC: collect read-only evidence per control
+        SRC-->>EA: evidence, or an error that becomes a gap
+        EA->>EA: map each control to evidence or gap
+        EA->>SM: summarize rows
+        EA->>EA: check that every gap is named, else use template summary
+        EA->>ST: store pack with SHA-256 hash
+        EA-->>API: pack and trace
+        API-->>U: 201 GenerateOut
+    end
+```
+
+### Agentic flow
+
+Full description: [docs/agentic-flow.md](docs/agentic-flow.md)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Listed: list controls
+    Listed --> Collected: collect read-only evidence
+    Collected --> Mapped: map each control to evidence or gap
+    Mapped --> ModelSummary: model summarizes rows
+    ModelSummary --> Checked: check every gap is named
+    Checked --> Stored: all gaps named, store hashed pack
+    Checked --> TemplateSummary: a gap is missing from summary
+    TemplateSummary --> Stored: template summary, store hashed pack
+    Stored --> [*]
+```
+
+### MCP and agent invocations
+
+Full description: [docs/mcp-agent-invocations.md](docs/mcp-agent-invocations.md)
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant M as FastMCP (app/mcp_server.py)
+    participant AZ as authorize (app/tools.py)
+    participant EA as EvidenceAgent (app/agent.py)
+    participant ST as Store (app/store.py)
+    C->>M: tool controls.list(role)
+    M->>AZ: authorize(role, read)
+    M->>ST: list control catalogue
+    M-->>C: 40 controls
+    C->>M: tool pack.generate(role, requested_by)
+    M->>AZ: authorize(role, generate)
+    M->>EA: generate(requested_by)
+    EA->>ST: store hashed pack
+    M-->>C: pack and trace
+    C->>M: tool pack.verify(role, pack_id)
+    M->>AZ: authorize(role, read)
+    M->>ST: read stored pack and recompute hash
+    M-->>C: valid flag or no result
+```
 
 ## Architecture
 
@@ -64,7 +158,7 @@ docker compose up --build
 curl http://localhost:19035/health/live
 ```
 
-Postgres (pgvector image, no vector columns are needed by this PRD) listens on port 25035.
+Postgres (pgvector image, no vector columns are needed by this project) listens on port 25035.
 The demo database password in `docker-compose.yml` is local only.
 
 ## Tests
@@ -76,7 +170,7 @@ python -m pytest -q tests/unit --cov=app --cov-report=term
 Measured: **32 passed**. Line coverage of `app/` is **84%** overall; **86%** when `app/aws.py`
 (the AWS branch, excluded by convention) is left out. `PostgresStore` is covered by the compose check, not by unit tests.
 
-Unit tests map to PRD acceptance criteria:
+Unit tests map to acceptance criteria:
 - every control has evidence or an explicit gap; pack hash verifies after storage; summary calls out every gap
 - generation runs under 15 minutes for 40 controls (offline timing check only)
 - the agent role has no write permission (policy test); read-only actions contain no write verb
@@ -91,6 +185,6 @@ Unit tests map to PRD acceptance criteria:
 ## Not exercised
 
 - AWS calls: `AwsEvidenceSource` (Config and CloudTrail) and `BedrockSummaryModel` are not called by any test; they need AWS credentials.
-- AWS Security Hub, AWS Audit Manager and Amazon S3 (evidence store) are named in the PRD but are not called in code. Security Hub is only in the policy document.
-- Live-account acceptance (the 15-minute target against real accounts) and the infrastructure-as-code deployment from PRD section 9 step 3.
-- Dashboards, runbook and certification decisions are out of scope in the PRD.
+- AWS Security Hub, AWS Audit Manager and Amazon S3 (evidence store) are named in the target design but are not called in code. Security Hub is only in the policy document.
+- Live-account acceptance (the 15-minute target against real accounts) and the infrastructure-as-code deployment planned for the target design.
+- Dashboards, runbook and certification decisions are out of scope for this project.

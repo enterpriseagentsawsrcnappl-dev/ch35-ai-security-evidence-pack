@@ -24,7 +24,7 @@ app = FastAPI(
     title="AI Security Governance Evidence Pack (ch35)",
     version="0.1.0",
     description="Collects read-only evidence for AI security controls, maps it to controls, writes a summary "
-                "with gaps called out, and stores a hashed pack. PRD: PRD-CH35-AI-SECURITY-EVIDENCE-PACK.",
+                "with gaps called out, and stores a hashed pack.",
 )
 
 
